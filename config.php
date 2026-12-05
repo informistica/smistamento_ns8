@@ -755,3 +755,174 @@ function applyLabRuleEdit(string $host, string $token, array $payload): void {
         throw new RuntimeException('Commit fallito, modifica annullata: ' . $e->getMessage());
     }
 }
+
+/**
+ * Inferisce se la regola sul firewall è in modalità MAC (controllo PC) o host set.
+ * Restituisce: mode = 'mac'|'hostset'|'invalid', reason, has_placeholder, enabled, real_macs.
+ */
+function inspectLabFirewallRule(array $rule): array {
+    $nsSrc   = trim((string)($rule['ns_src'] ?? ''));
+    $srcIp   = flattenAddressList($rule['src_ip'] ?? []);
+    $macs    = array_map('normalizeMac', (array)($rule['src_mac'] ?? []));
+    $macs    = array_values(array_filter($macs, function($m) { return $m !== ''; }));
+    $real    = realSrcMacs($macs);
+    $hasPh   = in_array(LAB_PLACEHOLDER_MAC, $macs, true);
+    $enabled = (bool)($rule['enabled'] ?? false);
+
+    // Senza sorgente → pericoloso (LAN aperta se abilitata, o già aperta)
+    if ($nsSrc === '' && $srcIp === [] && $macs === []) {
+        return [
+            'mode' => 'invalid',
+            'reason' => 'Regola senza sorgente (né host set, né IP, né MAC): rischia di bloccare tutta la LAN. Controlla a mano su NethSecurity.',
+            'has_placeholder' => false,
+            'enabled' => $enabled,
+            'real_macs' => [],
+        ];
+    }
+
+    if ($macs !== [] && $nsSrc === '') {
+        return [
+            'mode' => 'mac',
+            'reason' => '',
+            'has_placeholder' => $hasPh,
+            'enabled' => $enabled,
+            'real_macs' => $real,
+        ];
+    }
+
+    if ($nsSrc !== '') {
+        return [
+            'mode' => 'hostset',
+            'reason' => '',
+            'has_placeholder' => $hasPh,
+            'enabled' => $enabled,
+            'real_macs' => $real,
+            'hostset_id' => $nsSrc,
+        ];
+    }
+
+    // Solo src_ip letterali, senza ns_src né mac — non è lo stato atteso di un lab
+    return [
+        'mode' => 'invalid',
+        'reason' => 'Stato firewall non riconosciuto per un laboratorio (solo src_ip senza host set né MAC). Controlla a mano su NethSecurity.',
+        'has_placeholder' => $hasPh,
+        'enabled' => $enabled,
+        'real_macs' => $real,
+    ];
+}
+
+/**
+ * Confronta labs.migrated / hostset con lo stato reale della regola sul firewall.
+ * @return array{ok:bool,misaligned:bool,invalid:bool,message:string,fw:array}
+ */
+function labDbFirewallAlignment(array $lab, array $rule): array {
+    $fw = inspectLabFirewallRule($rule);
+    $dbMigrated = (int)($lab['migrated'] ?? 0) === 1;
+
+    if ($fw['mode'] === 'invalid') {
+        return [
+            'ok' => false,
+            'misaligned' => true,
+            'invalid' => true,
+            'message' => 'Firewall e database da riallineare (' . ($lab['rule_id'] ?? '') . '): ' . $fw['reason'],
+            'fw' => $fw,
+        ];
+    }
+
+    $fwMigrated = ($fw['mode'] === 'mac');
+    if ($dbMigrated !== $fwMigrated) {
+        return [
+            'ok' => false,
+            'misaligned' => true,
+            'invalid' => false,
+            'message' => 'Firewall e database da riallineare (' . ($lab['rule_id'] ?? '') . '): '
+                . 'DB migrated=' . ($dbMigrated ? '1' : '0') . ', firewall in modalità '
+                . ($fwMigrated ? 'MAC' : 'host set') . '.',
+            'fw' => $fw,
+        ];
+    }
+
+    // Migrato: deve avere almeno il segnaposto se nessun MAC reale (lista mai vuota)
+    if ($fwMigrated && $fw['real_macs'] === [] && empty($fw['has_placeholder'])) {
+        return [
+            'ok' => false,
+            'misaligned' => true,
+            'invalid' => true,
+            'message' => 'Firewall e database da riallineare (' . ($lab['rule_id'] ?? '') . '): '
+                . 'modalità MAC senza segnaposto né MAC reali. Controlla a mano su NethSecurity.',
+            'fw' => $fw,
+        ];
+    }
+
+    // Non migrato: hostset_id in DB dovrebbe coincidere con ns_src (se entrambi presenti)
+    if (!$fwMigrated && !empty($lab['hostset_id']) && !empty($fw['hostset_id'])
+        && $lab['hostset_id'] !== $fw['hostset_id']
+        && $lab['hostset_id'] !== 'objects/' . $fw['hostset_id']
+        && 'objects/' . $lab['hostset_id'] !== $fw['hostset_id']) {
+        return [
+            'ok' => false,
+            'misaligned' => true,
+            'invalid' => false,
+            'message' => 'Firewall e database da riallineare (' . ($lab['rule_id'] ?? '') . '): '
+                . 'host set diverso (DB ' . $lab['hostset_id'] . ' vs firewall ' . $fw['hostset_id'] . ').',
+            'fw' => $fw,
+        ];
+    }
+
+    return [
+        'ok' => true,
+        'misaligned' => false,
+        'invalid' => false,
+        'message' => '',
+        'fw' => $fw,
+    ];
+}
+
+/**
+ * Applica edit sul firewall, poi esegue $dbUpdate.
+ * Se il DB fallisce, tenta il rollback della regola allo stato $beforeRule.
+ */
+function applyLabRuleEditThenDb(string $host, string $token, string $ruleId, array $beforeRule, array $newPayload, callable $dbUpdate): void {
+    $rollbackPayload = buildFirewallEditPayload($beforeRule, [
+        'id' => $ruleId,
+    ], false);
+    // Se lo stato precedente era host set, assicurati ns_src
+    if (!empty($beforeRule['ns_src'])) {
+        $rollbackPayload['ns_src'] = $beforeRule['ns_src'];
+        // in host-set mode tipicamente niente src_mac
+        if (empty($beforeRule['src_mac'])) {
+            $rollbackPayload['src_mac'] = [];
+        }
+    }
+
+    applyLabRuleEdit($host, $token, $newPayload);
+
+    try {
+        $dbUpdate();
+    } catch (Exception $dbEx) {
+        $rolledBack = false;
+        $rollbackErr = '';
+        try {
+            applyLabRuleEdit($host, $token, $rollbackPayload);
+            $rolledBack = true;
+        } catch (Exception $re) {
+            $rollbackErr = $re->getMessage();
+            error_log("lab rollback firewall fallito ($ruleId): " . $rollbackErr);
+        }
+
+        $detail = "UPDATE labs fallito dopo commit firewall per $ruleId. "
+            . "Errore DB: " . $dbEx->getMessage() . ". "
+            . ($rolledBack
+                ? 'Regola sul firewall ripristinata allo stato precedente.'
+                : "Rollback firewall fallito: $rollbackErr");
+        auditLog('lab_db_desync', $ruleId, $detail);
+
+        throw new RuntimeException(
+            "Firewall e database da riallineare ($ruleId). "
+            . ($rolledBack
+                ? 'La regola sul firewall è stata ripristinata; aggiorna il database o usa «Riallinea».'
+                : 'Rollback automatico del firewall fallito: controlla a mano su NethSecurity e poi riallinea.')
+            . ' Dettaglio: ' . $dbEx->getMessage()
+        );
+    }
+}

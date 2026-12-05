@@ -28,10 +28,17 @@ if (!isAdmin($user)) {
     }
 }
 
-// Laboratori migrati: solo dalla pagina laboratorio (evita enable su lista MAC vuota/segnaposto)
+// Qualsiasi regola in labs: solo da actions/lab_pc.php
 $lab = getLab($ruleId);
-if ($lab && (int)$lab['migrated'] === 1) {
-    flash('err', 'Usa la pagina del laboratorio per bloccare o sbloccare i PC');
+if ($lab) {
+    $want = $enabled ? 'abilitazione' : 'disabilitazione';
+    auditLog(
+        'rule_toggle_denied',
+        $ruleId,
+        "Tentativo di $want bloccato: regola laboratorio «{$lab['name']}» ($ruleId). Usare lab_pc.php.",
+        $user
+    );
+    flash('err', 'Le regole dei laboratori si gestiscono solo dalla pagina laboratorio (blocca/sblocca PC).');
     header('Location: ../lab.php?rule=' . urlencode($ruleId));
     exit;
 }

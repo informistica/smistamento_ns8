@@ -89,7 +89,7 @@ if (!$lab) {
 }
 
 $needToggle = in_array($op, ['block', 'unblock', 'block_all', 'unblock_all'], true);
-$needAdmin  = in_array($op, ['migrate', 'restore'], true);
+$needAdmin  = in_array($op, ['migrate', 'restore', 'realign'], true);
 
 if ($needAdmin && !isAdmin($user)) {
     flash('err', 'Solo i Super Admin possono eseguire questa operazione');
@@ -123,16 +123,18 @@ try {
             $rule = nethFindForwardRule($host, $token, $ruleId);
             // Snapshot originale (come letto) per il ripristino
             $originalJson = json_encode($rule, JSON_UNESCAPED_UNICODE);
+            $hostsetForDb = $rule['ns_src'] ?? $lab['hostset_id'];
             $payload = buildFirewallEditPayload($rule, [
                 'ns_src'  => null,
                 'src_ip'  => [],
                 'src_mac' => [LAB_PLACEHOLDER_MAC],
                 'enabled' => false,
             ], true);
-            applyLabRuleEdit($host, $token, $payload);
-            db()->prepare(
-                "UPDATE labs SET original_rule_json=?, migrated=1, hostset_id=COALESCE(NULLIF(hostset_id,''), ?) WHERE rule_id=?"
-            )->execute([$originalJson, $rule['ns_src'] ?? $lab['hostset_id'], $ruleId]);
+            applyLabRuleEditThenDb($host, $token, $ruleId, $rule, $payload, function() use ($originalJson, $hostsetForDb, $ruleId) {
+                db()->prepare(
+                    "UPDATE labs SET original_rule_json=?, migrated=1, hostset_id=COALESCE(NULLIF(hostset_id,''), ?) WHERE rule_id=?"
+                )->execute([$originalJson, $hostsetForDb, $ruleId]);
+            });
             auditLog('lab_migrate', $lab['name'], "Migrazione controllo MAC per «{$lab['name']}» ($ruleId)");
             flash('ok', 'Laboratorio migrato al controllo MAC (regola disattivata)');
             break;
@@ -147,8 +149,8 @@ try {
                 flash('err', 'Snapshot originale non valido');
                 break;
             }
-            // Rileggi lo stato attuale solo per confermare che la regola esiste
-            nethFindForwardRule($host, $token, $ruleId);
+            // Stato attuale sul firewall (per eventuale rollback)
+            $before = nethFindForwardRule($host, $token, $ruleId);
             $payload = buildFirewallEditPayload($original, [
                 'id'      => $ruleId,
                 'enabled' => false, // sempre spenta al ripristino
@@ -158,10 +160,57 @@ try {
                 $payload['ns_src'] = $original['ns_src'];
                 $payload['src_mac'] = [];
             }
-            applyLabRuleEdit($host, $token, $payload);
-            db()->prepare("UPDATE labs SET migrated=0 WHERE rule_id=?")->execute([$ruleId]);
+            applyLabRuleEditThenDb($host, $token, $ruleId, $before, $payload, function() use ($ruleId) {
+                db()->prepare("UPDATE labs SET migrated=0 WHERE rule_id=?")->execute([$ruleId]);
+            });
             auditLog('lab_restore', $lab['name'], "Ripristino regola originale per «{$lab['name']}» ($ruleId), disattivata");
             flash('ok', 'Regola originale ripristinata (disattivata)');
+            break;
+
+        case 'realign':
+            // Solo DB: allinea labs allo stato letto dal firewall. Non scrive sul firewall.
+            $beforeLab = $lab;
+            $rule = nethFindForwardRule($host, $token, $ruleId);
+            $fw = inspectLabFirewallRule($rule);
+            if ($fw['mode'] === 'invalid') {
+                auditLog(
+                    'lab_realign_denied',
+                    $lab['name'],
+                    "Riallineamento rifiutato per $ruleId: stato firewall non valido — {$fw['reason']}"
+                );
+                flash('err', "Firewall e database da riallineare ($ruleId): {$fw['reason']}");
+                break;
+            }
+            $newMigrated = ($fw['mode'] === 'mac') ? 1 : 0;
+            $newHostset  = $lab['hostset_id'];
+            if ($fw['mode'] === 'hostset' && !empty($fw['hostset_id'])) {
+                $newHostset = $fw['hostset_id'];
+            }
+
+            $stBefore = json_encode([
+                'migrated' => (int)$beforeLab['migrated'],
+                'hostset_id' => $beforeLab['hostset_id'],
+            ], JSON_UNESCAPED_UNICODE);
+
+            db()->prepare(
+                "UPDATE labs SET migrated=?, hostset_id=? WHERE rule_id=?"
+            )->execute([$newMigrated, $newHostset, $ruleId]);
+
+            $stAfter = json_encode([
+                'migrated' => $newMigrated,
+                'hostset_id' => $newHostset,
+                'fw_mode' => $fw['mode'],
+                'fw_enabled' => $fw['enabled'],
+                'fw_has_placeholder' => $fw['has_placeholder'],
+                'fw_real_macs' => $fw['real_macs'],
+            ], JSON_UNESCAPED_UNICODE);
+
+            auditLog(
+                'lab_realign',
+                $lab['name'],
+                "Riallineamento DB←firewall per «{$lab['name']}» ($ruleId). Prima: $stBefore. Dopo: $stAfter"
+            );
+            flash('ok', "Database allineato al firewall per $ruleId (migrated=$newMigrated)");
             break;
 
         case 'block':

@@ -26,6 +26,20 @@ if (!isAdmin($user)) {
     }
 }
 
+// Regole laboratorio (in tabella labs): non eliminabili da qui
+$lab = getLab($ruleId);
+if ($lab) {
+    auditLog(
+        'rule_delete_denied',
+        $ruleId,
+        "Tentativo di eliminazione bloccato: regola laboratorio «{$lab['name']}» ($ruleId). Usare la gestione laboratori.",
+        $user
+    );
+    flash('err', 'Questa regola appartiene a un laboratorio registrato e non può essere eliminata da qui. Gestiscila dalla pagina del laboratorio.');
+    header('Location: ../lab.php?rule=' . urlencode($ruleId));
+    exit;
+}
+
 try {
     nethUbus($host, $token, 'ns.firewall', 'delete-rule', ['id' => $ruleId]);
     nethCommit($host, $token);

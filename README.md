@@ -177,6 +177,31 @@ Una regola forward `lan→wan` senza `ns_src`, senza `src_ip` e senza `src_mac` 
 Per questo una regola migrata non viene mai salvata con lista MAC vuota: quando nessun PC è bloccato contiene solo il MAC segnaposto e resta disattivata.
 Il portale rifiuta di abilitare una regola senza sorgente reale.
 
+Le regole presenti in `labs` non si possono eliminare né abilitare/disabilitare da `rule_delete.php` / `rule_toggle.php`: solo da `lab.php` / `actions/lab_pc.php`.
+
 Prima di ogni modifica laboratorio il portale controlla le modifiche UCI in sospeso (`uci changes`).
 Se ce ne sono (es. lasciate dall'interfaccia di NethSecurity), si ferma e chiede di applicarle o scartarle lì.
 Se `edit-rule` o il commit falliscono, esegue `uci revert` su `firewall` per non lasciare modifiche in sospeso.
+
+Se il firewall viene aggiornato ma l'`UPDATE` su `labs` fallisce, il portale tenta di ripristinare la regola allo stato precedente e segnala **firewall e database da riallineare** con l'id della regola.
+
+### Riallineamento firewall ↔ database
+
+A ogni apertura di `lab.php` il portale confronta lo stato della regola sul firewall (`src_mac`, `enabled`, segnaposto, presenza di `ns_src`) con il flag `migrated` in `labs`.
+
+Se non coincidono compare l'avviso **firewall e database da riallineare** con l'id della regola.
+
+Solo il Super Admin può usare **Riallinea DB ← firewall**:
+
+1. Verifica che lo stato sul firewall sia valido (non una regola senza sorgente / aperta a tutta la LAN)
+2. Se non è valido: **non** riallinea — controlla e correggi a mano su NethSecurity
+3. Se è valido: aggiorna solo la tabella `labs` (incluso `migrated` e `hostset_id`) perché rispecchi il firewall
+4. **Non scrive mai** sul firewall
+5. L'operazione è registrata nell'audit con lo stato prima e dopo
+
+Procedura tipica dopo un intervento manuale su NethSecurity o un errore DB:
+
+1. Apri il laboratorio incriminato
+2. Se l'avviso parla di stato non valido, sistema la regola su NethSecurity (host set oppure lista MAC con segnaposto, mai senza sorgente)
+3. Ricarica `lab.php` e, se l'avviso resta ma lo stato è valido, premi **Riallinea DB ← firewall**
+4. Controlla l'audit log

@@ -211,7 +211,7 @@ $drop    = count(array_filter($rules, function($r) { return in_array(strtoupper(
         $en      = (bool)($r['enabled'] ?? true);
         $isLab   = in_array($id, $labIds, true);
         $canToggle = !$isLab && canDo($myPerms, $isAdmin, $id, 'toggle');
-        $canDelete = canDo($myPerms, $isAdmin, $id, 'delete') && !$isSys;
+        $canDelete = !$isLab && canDo($myPerms, $isAdmin, $id, 'delete') && !$isSys;
         $typeColors = ['forward'=>'#a855f7','input'=>'#f97316','output'=>'#6b7280'];
         $actColors  = ['ACCEPT'=>'#22c55e','DROP'=>'#ef4444','REJECT'=>'#f97316','DNAT'=>'#a855f7','LOG'=>'#eab308'];
         $typeColor  = $typeColors[$type] ?? '#6b7280';

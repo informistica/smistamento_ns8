@@ -46,11 +46,13 @@ $rule = null;
 $ruleEnabled = false;
 $blockedMacs = [];
 $fwError = null;
+$align = null;
 
 if ($fwHost && $fwToken) {
     try {
         $rule = nethFindForwardRule($fwHost, $fwToken, $ruleId);
         $ruleEnabled = (bool)($rule['enabled'] ?? false);
+        $align = labDbFirewallAlignment($lab, $rule);
         if ($migrated) {
             // Stato: se spenta → nessuno bloccato; se attiva → MAC reali in lista
             $blockedMacs = $ruleEnabled ? realSrcMacs($rule['src_mac'] ?? []) : [];
@@ -60,11 +62,14 @@ if ($fwHost && $fwToken) {
         $fwError = $e->getMessage();
     }
 }
+$misaligned = $align && !empty($align['misaligned']);
+$alignInvalid = $align && !empty($align['invalid']);
 
 $blockedCount = count($blockedMacs);
 $totalPcs = count($pcs);
 $csrf = isset($_SESSION['csrf']) ? $_SESSION['csrf'] : ($_SESSION['csrf'] = bin2hex(random_bytes(16)));
 ?>
+
 <!DOCTYPE html>
 <html lang="it">
 <head>
@@ -85,6 +90,22 @@ $csrf = isset($_SESSION['csrf']) ? $_SESSION['csrf'] : ($_SESSION['csrf'] = bin2
   <?php if ($msgOk): ?><div class="alert alert-ok">✅ <?= htmlspecialchars($msgOk) ?></div><?php endif ?>
   <?php if ($msgErr): ?><div class="alert alert-err">❌ <?= htmlspecialchars($msgErr) ?></div><?php endif ?>
   <?php if ($fwError): ?><div class="alert alert-err">❌ <?= htmlspecialchars($fwError) ?></div><?php endif ?>
+  <?php if ($misaligned && $align): ?>
+    <div class="alert alert-warn">
+      ⚠️ <?= htmlspecialchars($align['message']) ?>
+      <?php if ($isAdmin && !$alignInvalid): ?>
+        <form method="POST" action="actions/lab_pc.php" style="display:inline;margin-left:12px"
+              onsubmit="return confirm('Allineare il database allo stato attuale del firewall?\nNon verrà scritta alcuna modifica sul firewall.')">
+          <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf) ?>">
+          <input type="hidden" name="rule_id" value="<?= htmlspecialchars($ruleId) ?>">
+          <input type="hidden" name="op" value="realign">
+          <button type="submit" class="btn btn-ghost btn-sm">🔄 Riallinea DB ← firewall</button>
+        </form>
+      <?php elseif ($isAdmin && $alignInvalid): ?>
+        <div style="margin-top:8px;font-size:12px">Stato firewall non valido: controlla a mano su NethSecurity prima di riallineare.</div>
+      <?php endif ?>
+    </div>
+  <?php endif ?>
 
   <div class="card">
     <div class="card-header">
