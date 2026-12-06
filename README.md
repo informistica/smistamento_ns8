@@ -161,6 +161,7 @@ Il permesso `can_toggle` sulla regola del laboratorio vale per tutta la pagina e
 | Sessioni portale | PHP session (cookie `ns8portal`) |
 | Token firewall | `settings.fw_token_enc` — JWT cifrato AES-256-CBC + HMAC, persistente |
 | Credenziali API firewall | `settings.fw_creds_enc` — cifrate, usate per il rinnovo automatico del token |
+| Credenziali DB | `config.local.php` — **non** in git (vedi `.gitignore`) |
 | Password utenti | `password_hash()` bcrypt cost 12 su MySQL |
 | Chiamate al firewall | lato server via cURL — nessun problema CORS o self-signed |
 | CSRF | token in sessione verificato su ogni form POST |
@@ -170,6 +171,28 @@ Il permesso `can_toggle` sulla regola del laboratorio vale per tutta la pagina e
 La connessione al firewall avviene **lato server PHP tramite cURL**, quindi:
 - il certificato self-signed di NethSecurity non causa problemi nel browser
 - le credenziali API non transitano nel browser dopo il form di connessione
+
+### Reverse proxy e IP client (`check_xff` + `trusted_proxies`)
+
+`clientIp()` usa sempre `REMOTE_ADDR` come base. L'header `X-Forwarded-For` viene considerato **solo** se:
+
+1. in Impostazioni è attivo **Considera X-Forwarded-For** (`check_xff=1`)
+2. è compilato **Proxy fidati** (`trusted_proxies`, IP o CIDR; un IP singolo vale come `/32`)
+3. `REMOTE_ADDR` appartiene a un proxy in quella lista
+
+In quel caso la catena XFF viene letta da destra a sinistra, saltando i proxy fidati, e si prende il primo IP client valido. Se `trusted_proxies` è vuoto, l'header viene ignorato (anche con `check_xff=1`).
+
+Dietro il reverse proxy di NethServer:
+
+1. Imposta `check_xff=1` e `trusted_proxies` con l'IP del proxy (es. l'indirizzo con cui NethServer parla al portale)
+2. Sul nginx del portale conviene accettare solo quel proxy, ad esempio:
+
+```nginx
+allow <ip_del_proxy>;
+deny all;
+```
+
+Così un client non può spezzare direttamente al PHP né spoofare `X-Forwarded-For` senza passare dal proxy fidato.
 
 ### Sicurezza regole laboratorio
 

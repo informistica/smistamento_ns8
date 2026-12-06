@@ -324,18 +324,66 @@ function nethUbus(string $host, string $token, string $path, string $method, arr
 }
 
 
-// ── IP del client (considera X-Forwarded-For se abilitato) ───
-function clientIp(): string {
-    $checkXff = getSetting('check_xff', '0') === '1'; // default: disabilitato — abilitare solo se c'è un reverse proxy fidato
-    if ($checkXff && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-        // Prendi il primo IP valido della catena (il client originale)
-        foreach (explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']) as $xip) {
-            $xip = trim($xip);
-            if (filter_var($xip, FILTER_VALIDATE_IP) !== false) return $xip;
-        }
+// ── IP / CIDR helpers ─────────────────────────────────────────
+/** Spezza una lista "a,b,c" in voci non vuote trimmate. */
+function parseIpList(string $list): array {
+    return array_values(array_filter(array_map('trim', explode(',', $list)), function($v) {
+        return $v !== '';
+    }));
+}
+
+/**
+ * Normalizza una voce IP/CIDR per ipInCidr: IP nudo → /32 (IPv4) o /128 (IPv6).
+ * Restituisce '' se l'IP non è valido.
+ */
+function normalizeCidr(string $entry): string {
+    $entry = trim($entry);
+    if ($entry === '') return '';
+    if (strpos($entry, '/') === false) {
+        if (filter_var($entry, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) return $entry . '/32';
+        if (filter_var($entry, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) return $entry . '/128';
+        return '';
     }
-    $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '?';
-    return filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '?';
+    list($ip, $bits) = explode('/', $entry, 2);
+    $ip = trim($ip);
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false) return '';
+    return $ip . '/' . $bits;
+}
+
+function ipInTrustedProxies(string $ip, array $proxies): bool {
+    if ($ip === '' || $ip === '?' || filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
+    foreach ($proxies as $entry) {
+        $cidr = normalizeCidr($entry);
+        if ($cidr === '') continue;
+        if (ipInCidr($ip, $cidr)) return true;
+    }
+    return false;
+}
+
+// ── IP del client (X-Forwarded-For solo da proxy fidati) ──────
+function clientIp(): string {
+    $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
+    if (filter_var($remoteAddr, FILTER_VALIDATE_IP) === false) return '?';
+
+    $checkXff = getSetting('check_xff', '0') === '1';
+    $proxies  = parseIpList(getSetting('trusted_proxies', ''));
+
+    // XFF solo se abilitato, lista proxy non vuota, e REMOTE_ADDR è un proxy fidato
+    if (!$checkXff || $proxies === [] || !ipInTrustedProxies($remoteAddr, $proxies)) {
+        return $remoteAddr;
+    }
+
+    $xff = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+    if ($xff === '') return $remoteAddr;
+
+    // Catena da destra a sinistra: salta IP non validi e proxy fidati
+    $parts = array_reverse(parseIpList($xff));
+    foreach ($parts as $xip) {
+        if (filter_var($xip, FILTER_VALIDATE_IP) === false) continue;
+        if (ipInTrustedProxies($xip, $proxies)) continue;
+        return $xip;
+    }
+    return $remoteAddr;
 }
 
 // ── Controlla se l'IP del client è nei range consentiti ───────
@@ -346,13 +394,15 @@ function isIpAllowed(): bool {
     if ($networks === '') return true; // nessuna restrizione
 
     $ip = clientIp();
-    foreach (array_filter(array_map('trim', explode(',', $networks))) as $cidr) {
-        if (ipInCidr($ip, $cidr)) return true;
+    foreach (parseIpList($networks) as $cidr) {
+        $norm = normalizeCidr($cidr);
+        if ($norm !== '' && ipInCidr($ip, $norm)) return true;
     }
     return false;
 }
 
 function ipInCidr(string $ip, string $cidr): bool {
+    // Accetta ancora IP nudi, ma clientIp/trusted_proxies passano già CIDR normalizzati
     if (strpos($cidr, '/') === false) return $ip === $cidr; // IP singolo
     list($subnet, $bits) = explode('/', $cidr);
     $bits = (int)$bits;

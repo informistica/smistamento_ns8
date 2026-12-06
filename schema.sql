@@ -44,7 +44,10 @@ INSERT IGNORE INTO settings (k, v) VALUES
   ('fw_token_enc',     ''),
   ('fw_creds_enc',     ''),
   ('allowed_networks',  ''), -- CIDR separati da virgola, vuoto = nessuna restrizione
-  ('check_xff',         '1'); -- 1 = considera X-Forwarded-For (attivo di default) -- 1 = considera X-Forwarded-For (reverse proxy) -- token JWT del firewall cifrato AES-128-CBC
+  ('check_xff',         '1'), -- 1 = considera X-Forwarded-For (solo se REMOTE_ADDR è in trusted_proxies)
+  ('trusted_proxies',   ''); -- IP/CIDR dei reverse proxy fidati; vuoto = ignora X-Forwarded-For
+
+INSERT IGNORE INTO settings (k, v) VALUES ('trusted_proxies', '');
 
 -- ── Log azioni utenti ─────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS audit_log (

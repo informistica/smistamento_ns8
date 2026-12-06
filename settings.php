@@ -15,6 +15,7 @@ $autoRefresh      = getSetting('auto_refresh', '0');
 $refreshInt       = getSetting('refresh_interval', '60');
 $allowedNetworks  = getSetting('allowed_networks', '');
 $checkXff         = getSetting('check_xff', '0');
+$trustedProxies   = getSetting('trusted_proxies', '');
 ?>
 <!DOCTYPE html>
 <html lang="it">
@@ -156,10 +157,11 @@ $checkXff         = getSetting('check_xff', '0');
       <div class="alert alert-warn">🔒 Modificabile solo dagli amministratori.</div>
       <div class="grid-2" style="margin-top:12px">
         <div><label class="field-label">Reti consentite<input type="text" value="<?= $allowedNetworks ? htmlspecialchars($allowedNetworks) : 'Nessuna restrizione' ?>" readonly></label></div>
+        <div><label class="field-label">Proxy fidati<input type="text" value="<?= $trustedProxies !== '' ? htmlspecialchars($trustedProxies) : 'Nessuno' ?>" readonly></label></div>
       </div>
     <?php else: ?>
       <form method="POST" action="actions/ip_restriction_save.php">
-        <input type="hidden" name="csrf" value="<?= htmlspecialchars(isset($_SESSION['csrf']) ? $_SESSION['csrf'] : ($_SESSION['csrf'] = bin2hex(random_bytes(16)))) ?>">
+        <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf) ?>">
         <div style="display:flex;flex-direction:column;gap:14px;margin-bottom:16px">
           <label class="field-label">
             Reti consentite (CIDR separati da virgola)
@@ -167,12 +169,24 @@ $checkXff         = getSetting('check_xff', '0');
             <input type="text" name="allowed_networks" value="<?= htmlspecialchars($allowedNetworks) ?>"
               placeholder="es. 192.168.1.0/24,10.8.0.0/24">
           </label>
+          <label class="field-label">
+            Proxy fidati (IP o CIDR separati da virgola)
+            <span class="field-hint">obbligatori se usi X-Forwarded-For; un IP singolo vale come /32</span>
+            <input type="text" name="trusted_proxies" value="<?= htmlspecialchars($trustedProxies) ?>"
+              placeholder="es. 192.168.8.1">
+          </label>
           <label class="field-label" style="flex-direction:row;align-items:center;gap:10px;text-transform:none;font-size:13px;font-weight:400;color:#e5e7eb;letter-spacing:0">
             <input type="checkbox" name="check_xff" value="1" <?= $checkXff === '1' ? 'checked' : '' ?>
               style="width:16px;height:16px;cursor:pointer;accent-color:#3b82f6">
             Considera <code style="background:#1f2937;padding:1px 5px;border-radius:3px;font-size:12px">X-Forwarded-For</code>
             (abilita se usi un reverse proxy davanti al portale)
           </label>
+          <?php if ($checkXff === '1' && trim($trustedProxies) === ''): ?>
+            <div class="alert alert-warn" style="margin:0">
+              ⚠️ <code>X-Forwarded-For</code> è attivo ma non hai impostato alcun proxy fidato:
+              l'header viene ignorato e si usa solo <code>REMOTE_ADDR</code>.
+            </div>
+          <?php endif ?>
         </div>
         <div style="padding:10px 14px;background:#0a0e1a;border:1px solid #1f2937;border-radius:6px;font-size:11px;color:#4b5563;margin-bottom:14px;line-height:1.7">
           ℹ️ <strong style="color:#6b7280">Attenzione:</strong> se imposti reti non corrette potresti bloccarti fuori dal portale.
